@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Department Work Reporter</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        // IMPORT FIX: Added signOut
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, getDocs, Timestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        
+        // ** FIX: Manually inject firebaseConfig for deployed environment **
+        // REPLACED WITH YOUR WORK-REPORT-50FAF CONFIGURATION FROM THE CONSOLE
+        const firebaseConfig = {
+            apiKey: "AIzaSyCwTFA0lTQwlS5UFa5pZMH10wB4-m0Gb1I",
+            authDomain: "work-report-50faf.firebaseapp.com",
+            projectId: "work-report-50faf",
+            storageBucket: "work-report-50faf.firebasestorage.app",
+            messagingSenderId: "272140854897",
+            appId: "1:272140854897:web:faf07a36eddf71e3445dd0",
+            measurementId: "G-TBNPYX00Y6" // Added from user's provided snippet
+        };
+        // If the variable __firebase_config exists (i.e., we are in the Canvas environment), use it instead.
+        const effectiveFirebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : firebaseConfig;
+
+        // The initialAuthToken is only needed in the Canvas environment and must be removed for deployment security.
+        const initialAuthToken = null; 
+
+        // --- Core App State & Data ---
+        let app;
+        let db;
+        let auth;
+        let userId = null;
+        let userProfile = null; // Stores name, department, hodName
+        let tasks = [];
+        let reports = []; // Local cache of the user's saved reports
+        let editingIndex = null;
+        let unsubscribeReports = null; // Listener tracker for staff reports
+        
+        const DEPARTMENTS = [
+            { id: 'math', name: 'Mathematics', hod: 'Arjun Sir' },
+            { id: 'sci', name: 'Biology', hod: 'Vishak Sir' },
+            { id: 'hist', name: 'Social', hod: 'Ebin Sir' },
+            { id: 'cs', name: 'Computer Science', hod: 'Viswam Sir' },
+            { id: 'phy', name: 'Physics', hod: 'Viswam Sir' },
+            { id: 'chem', name: 'Chemistry', hod: 'Agnal Sir' },
+        ];
+        const NATURE_OF_WORK_OPTIONS = ["Regular Work", "Special Work", "Meeting"];
+        const PROGRESS_OPTIONS = ["Completed", "Pending", "In Progress"];
+        
+        // HOD hardcoded credentials for shared access (must be entered manually)
+        const HOD_ADMIN_USERNAME = 'hodadmin'; // Shared HOD username
+        const HOD_ADMIN_PASSWORD = 'hodpass123'; // Shared HOD password
+        let isHODLoggedIn = false; // Tracks if the user is logged in via the shared HOD credentials
+
+        // --- DOM Elements & View Management ---
+        const staffNameInput = document.getElementById('staffName');
+        const checkInTimeInput = document.getElementById('checkInTime');
+        const checkOutTimeInput = document.getElementById('checkOutTime');
+        const mainContainer = document.getElementById('mainContainer');
+        const profileSetupDiv = document.getElementById('profileSetup');
+        const staffDashboardDiv = document.getElementById('staffDashboard');
+        const hodDashboardDiv = document.getElementById('hodDashboard');
+        
+        // Navigation and Header Elements
+        const logoutBtn = document.getElementById('logoutBtn');
+        const viewSwitcher = document.getElementById('viewSwitcher');
+        const dashboardTitle = document.getElementById('dashboardTitle');
+        const staffIdDisplay = document.getElementById('staffIdDisplay');
+        const departmentSelect = document.getElementById('departmentSelect');
+        const hodNameDisplay = document.getElementById('hodNameDisplay');
+
+        // Task Form Elements
+        const taskForm = document.getElementById('taskForm');
+        const workAssignedBySelect = document.getElementById('workAssignedBy');
+        const natureOfWorkSelect = document.getElementById('natureOfWork');
+        const progressSelect = document.getElementById('progress');
+        const taskListDiv = document.getElementById('taskList');
+        const taskFormSubmitBtn = document.getElementById('taskFormSubmitBtn');
+        const taskFormCancelBtn = document.getElementById('taskFormCancelBtn');
+
+        // Report Elements
+        const totalDurationSpan = document.getElementById('totalDuration');
+        const reportTextarea = document.getElementById('reportTextarea');
+        const reportListDiv = document.getElementById('reportList');
+
+        // HOD Elements
+        const hodFilterSelect = document.getElementById('hodFilterSelect');
+        const hodReportListDiv = document.getElementById('hodReportList');
+        const filterHodReportsBtn = document.getElementById('filterHodReportsBtn');
+
+        // Message Box
+        const messageBox = document.getElementById('messageBox');
+        const messageContent = document.getElementById('messageContent');
+        const messageCloseBtn = document.getElementById('messageCloseBtn');
+        
+        // View Switcher Buttons
+        const staffViewBtn = document.getElementById('staffViewBtn');
+        const hodViewBtn = document.getElementById('hodViewBtn');
+        
+        // New: HOD Login Modal Elements
+        const hodLoginModal = document.getElementById('hodLoginModal');
+        const hodLoginForm = document.getElementById('hodLoginForm');
+        const hodUsernameInput = document.getElementById('hodUsername');
+        const hodPasswordInput = document.getElementById('hodPassword');
+        const hodLoginMessage = document.getElementById('hodLoginMessage');
+        const hodLoginCloseBtn = document.getElementById('hodLoginCloseBtn');
+
+
+        // --- UI Functions ---
+        function showMessage(message) {
+            if (messageContent && messageBox) {
+                messageContent.textContent = message;
+                messageBox.classList.remove('hidden');
+            }
+        }
+
+        function closeMessage() {
+            if (messageBox) {
+                messageBox.classList.add('hidden');
+            }
+        }
+
+        if (messageCloseBtn) {
+            messageCloseBtn.addEventListener('click', closeMessage);
+        }
+        
+        // New: HOD Login Modal Functions
+        function showHODLoginModal() {
+            if (hodLoginModal) {
+                hodLoginModal.classList.remove('hidden');
+                hodLoginMessage.textContent = '';
+                // Clear fields for security
+                hodUsernameInput.value = ''; 
+                hodPasswordInput.value = ''; 
+            }
+        }
+
+        function closeHODLoginModal() {
+            if (hodLoginModal) {
+                hodLoginModal.classList.add('hidden');
+            }
+        }
+
+        if (hodLoginCloseBtn) {
+            hodLoginCloseBtn.addEventListener('click', closeHODLoginModal);
+        }
+
+        /**
+         * Signs the current user out and resets the application state.
+         */
+        async function logoutUser() {
+            try {
+                if (auth) {
+                    await signOut(auth);
+                }
+            } catch (error) {
+                console.error("Error signing out:", error);
+            } finally {
+                // The onAuthStateChanged listener will handle the view switch (showView('profileSetup')).
+                // We just clean up the local state here.
+                userId = null;
+                userProfile = null;
+                tasks = [];
+                reports = [];
+                isHODLoggedIn = false;
+                
+                if (unsubscribeReports) {
+                    unsubscribeReports();
+                    unsubscribeReports = null;
+                }
+            }
+        }
+        
+        if (logoutBtn) {
+            logoutBtn.addEventListener('click', logoutUser);
+        }
+
+        // FIX: Add cancel button functionality
+        if (taskFormCancelBtn) {
+            taskFormCancelBtn.addEventListener('click', () => {
+                taskForm.reset();
+                editingIndex = null;
+                taskFormSubmitBtn.textContent = 'Add Task';
+                taskFormCancelBtn.classList.add('hidden');
+                showMessage('Task editing cancelled.');
+            });
+        }
+
+
+        // --- FIREBASE & AUTHENTICATION ---
+        async function initializeFirebase() {
+            if (effectiveFirebaseConfig) { // Use the effective config
+                app = initializeApp(effectiveFirebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // --- 1. SET UP THE AUTH STATE LISTENER (REACTIVE) ---
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        // User is signed in (initial login or token refresh)
+                        userId = user.uid;
+                        staffIdDisplay.textContent = userId;
+                        logoutBtn.classList.remove('hidden');
+                        await checkUserProfile();
+                    } else {
+                        // User is signed out (manual logout or session expired)
+                        userId = null;
+                        userProfile = null;
+                        showView('profileSetup');
+                        logoutBtn.classList.add('hidden');
+                        viewSwitcher.classList.add('hidden');
+                    }
+                });
+                
+                // --- 2. ATTEMPT INITIAL SIGN-IN (PROACTIVE) ---
+                // We always sign in anonymously in the deployed app since we removed the token
+                try {
+                     if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                     } else {
+                        await signInAnonymously(auth);
+                     }
+                } catch (e) {
+                    console.error("Initial authentication failed:", e);
+                    // The onAuthStateChanged listener will handle the unauthenticated state (user=null)
+                }
+
+            } else {
+                showMessage("Firebase config missing. Cloud features disabled.");
+            }
+        }
+
+        async function checkUserProfile() {
+            if (!userId) return;
+            const profileRef = doc(db, `artifacts/${appId}/users/${userId}/profile`, 'details');
+            const profileSnap = await getDoc(profileRef);
+
+            if (profileSnap.exists()) {
+                userProfile = profileSnap.data();
+                setupDashboard(userProfile.isHOD);
+            } else {
+                showView('profileSetup');
+            }
+        }
+
+        // --- VIEW MANAGEMENT ---
+        function showView(viewId) {
+            mainContainer.classList.remove('hidden');
+            profileSetupDiv.classList.add('hidden');
+            staffDashboardDiv.classList.add('hidden');
+            hodDashboardDiv.classList.add('hidden');
+            
+            // Show view switcher only if authenticated and profile set up
+            if (viewId !== 'profileSetup') {
+                viewSwitcher.classList.remove('hidden');
+            } else {
+                viewSwitcher.classList.add('hidden');
+            }
+
+
+            if (viewId === 'profileSetup') {
+                profileSetupDiv.classList.remove('hidden');
+                dashboardTitle.textContent = 'Setup Your Profile';
+                // Logout button visibility is handled by onAuthStateChanged
+            } else if (viewId === 'staffDashboard') {
+                staffDashboardDiv.classList.remove('hidden');
+                dashboardTitle.textContent = 'Staff Work Reporter';
+                // Auto-fill and lock name
+                staffNameInput.value = userProfile.name;
+                staffNameInput.readOnly = true;
+                // Load staff specific reports
+                loadStaffReports(); 
+            } else if (viewId === 'hodDashboard') {
+                hodDashboardDiv.classList.remove('hidden');
+                dashboardTitle.textContent = 'HOD Dashboard';
+                loadHODReports();
+            }
+        }
+
+        // --- DASHBOARD SETUP ---
+        function setupDashboard(isHOD) {
+            populateSelects(DEPARTMENTS, departmentSelect, 'name', 'id');
+            populateSelects([{ name: userProfile.hodName, id: userProfile.hodName }], workAssignedBySelect, 'name', 'id');
+            populateSelects(NATURE_OF_WORK_OPTIONS.map(n => ({ id: n, name: n })), natureOfWorkSelect, 'name', 'id');
+            populateSelects(PROGRESS_OPTIONS.map(p => ({ id: p, name: p })), progressSelect, 'name', 'id');
+            
+            // The HOD View button is now always visible in the HTML/Header.
+            // The security check is handled in the hodViewBtn click listener.
+
+            // HOD specific setup
+            if (isHOD) {
+                 populateSelects(DEPARTMENTS.map(d => ({id: d.id, name: d.name})), hodFilterSelect, 'name', 'id');
+                 
+                 // If the user has a department, default the filter to it
+                 const defaultDeptId = userProfile.departmentId || 'math';
+                 hodFilterSelect.value = defaultDeptId; 
+                 
+                 // Update HOD name display
+                 if (hodNameDisplay) {
+                    const dept = DEPARTMENTS.find(d => d.id === defaultDeptId);
+                    hodNameDisplay.textContent = dept ? dept.name : 'Unknown';
+                 }
+            }
+
+            // Default Check-in Time
+            checkInTimeInput.value = new Date().toTimeString().substring(0, 5);
+
+            if (isHOD && userProfile.name !== 'HOD Admin Viewer') {
+                showView('hodDashboard');
+            } else if (userProfile.name !== 'HOD Admin Viewer') {
+                showView('staffDashboard');
+            }
+        }
+
+        // --- REPORT GENERATION & DATA MANAGEMENT ---
+
+        function populateSelects(data, selectElement, nameKey, valueKey) {
+            selectElement.innerHTML = ''; // Clear existing options
+            data.forEach(item => {
+                const option = document.createElement('option');
+                option.value = item[valueKey];
+                option.textContent = item[nameKey];
+                selectElement.appendChild(option);
+            });
+        }
+
+        function calculateDuration(startTime, endTime) {
+            const start = new Date(`2000/01/01 ${startTime}`);
+            const end = new Date(`2000/01/01 ${endTime}`);
+            const diffMs = end - start;
+            if (diffMs < 0) return 'Invalid Time';
+            const diffMins = Math.floor(diffMs / 60000);
+            const hours = Math.floor(diffMins / 60);
+            const minutes = diffMins % 60;
+            return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+        }
+
+        function calculateTotalDuration() {
+            let totalMins = 0;
+            tasks.forEach(task => {
+                const [h, m] = task.duration.split(':').map(Number);
+                totalMins += h * 60 + m;
+            });
+            const totalHours = Math.floor(totalMins / 60);
+            const remainingMins = totalMins % 60;
+            return `${totalHours} hours ${remainingMins} min`;
+        }
+
+        function updateTotalDuration() {
+            totalDurationSpan.textContent = calculateTotalDuration();
+        }
+
+        function generateReport() {
+            // Auto-set checkout time on generation, but allow manual override
+            if (!checkOutTimeInput.value) {
+                checkOutTimeInput.value = new Date().toTimeString().substring(0, 5);
+            }
+
+            const date = document.getElementById('date').value || 'N/A';
+            const day = document.getElementById('day').value || 'N/A';
+            const checkInTime = checkInTimeInput.value || 'N/A';
+            const checkOutTime = checkOutTimeInput.value || 'N/A';
+
+            let report = `Name of Staff   : ${userProfile.name}\n`;
+            report += `Date - Day      : ${date} - ${day}\n`;
+            report += `Check-in Time   : ${checkInTime}\n\n`;
+
+            tasks.forEach((task, index) => {
+                report += `Task ${index + 1}\n`;
+                report += `  Work assigned by       : ${task.workAssignedBy}\n`;
+                report += `  Nature of work         : ${task.natureOfWork}\n`;
+                report += `  Description of work    : ${task.descriptionOfWork}\n`;
+                report += `  Duration and time spent: ${task.durationAndTimeSpent} - ${task.duration}\n`;
+                report += `  Progress               : ${task.progress}\n\n`;
+            });
+
+            report += `Check-out Time   : ${checkOutTime}\n\n`;
+            report += `Total Work Duration: ${calculateTotalDuration()}\n`;
+
+            reportTextarea.value = report;
+        }
+
+        function renderTasks() {
+            taskListDiv.innerHTML = '';
+            if (tasks.length === 0) {
+                taskListDiv.innerHTML = '<p class="text-center text-gray-500 py-4">No tasks added for today.</p>';
+            }
+            tasks.forEach((task, index) => {
+                const taskItem = document.createElement('div');
+                taskItem.className = 'bg-gray-100 p-4 rounded-lg shadow-sm mb-2 relative group flex justify-between items-center';
+                
+                // Task details
+                let taskHtml = `
+                    <div class="flex-1 min-w-0">
+                        <p class="font-semibold text-gray-800 break-words">Task ${index + 1}: ${task.descriptionOfWork}</p>
+                        <p class="text-xs text-gray-600 truncate"><strong>Assigned by:</strong> ${task.workAssignedBy} | <strong>Nature:</strong> ${task.natureOfWork} | <strong>Progress:</strong> ${task.progress}</p>
+                        <p class="text-xs text-gray-600"><strong>Duration:</strong> ${task.durationAndTimeSpent} (${task.duration})</p>
+                    </div>
+                `;
+
+                // Control buttons
+                taskHtml += `
+                    <div class="flex flex-col space-y-1 ml-4">
+                        <button class="text-gray-600 hover:text-gray-900 up-btn" data-index="${index}" title="Move Up" ${index === 0 ? 'disabled' : ''}>&#9650;</button>
+                        <button class="text-gray-600 hover:text-gray-900 down-btn" data-index="${index}" title="Move Down" ${index === tasks.length - 1 ? 'disabled' : ''}>&#9660;</button>
+                    </div>
+                    <div class="flex flex-col space-y-1 ml-2">
+                        <button class="bg-indigo-500 text-white text-sm px-2 py-1 rounded-md hover:bg-indigo-600 transition-colors edit-btn" data-index="${index}">Edit</button>
+                        <button class="bg-red-500 text-white text-sm px-2 py-1 rounded-md hover:bg-red-600 transition-colors delete-btn" data-index="${index}">Del</button>
+                    </div>
+                `;
+                taskItem.innerHTML = taskHtml;
+                taskListDiv.appendChild(taskItem);
+            });
+            updateTotalDuration();
+        }
+
+        function renderReportList(reportsToRender, container) {
+            container.innerHTML = `<h3 class="text-xl font-bold mb-4">${container === hodReportListDiv ? 'Filtered Department Reports' : 'Saved Reports'}</h3>`;
+            if (reportsToRender.length === 0) {
+                container.innerHTML += '<p class="text-gray-500">No reports found.</p>';
+            }
+            reportsToRender.forEach(report => {
+                const reportItem = document.createElement('div');
+                reportItem.className = 'bg-blue-100 p-4 rounded-lg shadow-sm mb-2 flex items-center justify-between flex-wrap';
+                const reportDate = report.date || (report.createdAt ? new Date(report.createdAt.seconds * 1000).toLocaleDateString() : 'N/A');
+                
+                let details = `<span class="font-semibold text-blue-800 text-sm md:text-base mb-2 md:mb-0">Report: ${reportDate}`;
+                if (report.staffName) {
+                    details += ` by ${report.staffName}`;
+                }
+                details += '</span>';
+
+                reportItem.innerHTML = `
+                    ${details}
+                    <div class="flex space-x-2">
+                        <button class="bg-blue-500 text-white text-sm px-3 py-1 rounded-full hover:bg-blue-600 transition-colors view-btn" data-id="${report.id}">View</button>
+                        ${container !== hodReportListDiv ? `<button class="bg-red-500 text-white text-sm px-3 py-1 rounded-full hover:bg-red-600 transition-colors delete-btn" data-id="${report.id}">Delete</button>` : ''}
+                    </div>
+                `;
+                container.appendChild(reportItem);
+            });
+        }
+
+        // --- FIREBASE DATA OPERATIONS ---
+
+        const REPORTS_COLLECTION = `artifacts/${appId}/public/data/reports`;
+
+        async function loadStaffReports() {
+            if (!db || !userId || !userProfile) return; // FIX: Added check for userProfile
+
+            // Clean up old listener before creating a new one
+            if (unsubscribeReports) {
+                unsubscribeReports();
+            }
+
+            // Load reports specific to the current user
+            const q = query(collection(db, REPORTS_COLLECTION), where("userId", "==", userId));
+            try {
+                // onSnapshot will keep the local 'reports' array in sync with Firestore
+                unsubscribeReports = onSnapshot(q, (snapshot) => {
+                    reports = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    renderReportList(reports, reportListDiv);
+                });
+            } catch (error) {
+                console.error("Error loading staff reports:", error);
+                showMessage("Failed to load your past reports.");
+            }
+        }
+
+        async function loadHODReports(departmentId = userProfile.departmentId, dateFilter = null) {
+            // Requires admin or HOD profile to view
+            if (!db || !departmentId || (!userProfile || !userProfile.isHOD)) return;
+
+            let hodReportsQuery = query(collection(db, REPORTS_COLLECTION), where("departmentId", "==", departmentId));
+            
+            try {
+                const snapshot = await getDocs(hodReportsQuery);
+                let hodReports = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+
+                if (dateFilter) {
+                    const fromDate = document.getElementById('hodFromDate').value;
+                    const toDate = document.getElementById('hodToDate').value;
+                    
+                    const fromTime = new Date(fromDate);
+                    const toTime = new Date(toDate);
+                    toTime.setHours(23, 59, 59, 999);
+
+                    hodReports = hodReports.filter(report => {
+                        const createdAt = report.createdAt?.toDate();
+                        return createdAt >= fromTime && createdAt <= toTime;
+                    });
+                }
+                
+                renderReportList(hodReports, hodReportListDiv);
+            } catch (error) {
+                console.error("Error loading HOD reports:", error);
+                showMessage("Failed to load department reports. Check database rules.");
+            }
+        }
+
+        // --- EVENT HANDLERS ---
+
+        document.getElementById('profileForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const userName = document.getElementById('profileName').value.trim();
+            const deptId = departmentSelect.value;
+            const dept = DEPARTMENTS.find(d => d.id === deptId);
+
+            // FIX: Explicitly check for current user before attempting private write
+            const currentUser = auth.currentUser;
+            if (!currentUser) {
+                showMessage('Authentication error. Please refresh the page and try again.');
+                return;
+            }
+            const currentUserId = currentUser.uid;
+
+            if (!userName || !dept) {
+                showMessage('Please enter your name and select a department.');
+                return;
+            }
+
+            // Check if the entered name matches the HOD name for the selected department
+            const isHOD = dept.hod === userName; 
+
+            userProfile = {
+                name: userName,
+                departmentId: deptId,
+                departmentName: dept.name,
+                hodName: dept.hod,
+                isHOD: isHOD,
+            };
+
+            try {
+                // Use the confirmed currentUserId for the path
+                const profileRef = doc(db, `artifacts/${appId}/users/${currentUserId}/profile`, 'details');
+                await setDoc(profileRef, userProfile);
+                
+                // Update module state after successful write
+                userId = currentUserId; 
+
+                showMessage(`Profile saved! You are signed in as ${userProfile.name}.`);
+                setupDashboard(userProfile.isHOD);
+            } catch (error) {
+                console.error('Error saving profile:', error);
+                showMessage('Failed to save profile due to a permission error. Please ensure you are connected.');
+            }
+        });
+
+        taskForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const formData = new FormData(taskForm);
+            const startTime = formData.get('startTime');
+            const endTime = formData.get('endTime');
+            const duration = calculateDuration(startTime, endTime);
+
+            if (duration === 'Invalid Time') {
+                showMessage('End time cannot be before start time. Please correct the duration.');
+                return;
+            }
+
+            const newTask = {
+                workAssignedBy: formData.get('workAssignedBy') || 'N/A',
+                natureOfWork: formData.get('natureOfWork') || 'N/A',
+                descriptionOfWork: formData.get('descriptionOfWork') || 'N/A',
+                durationAndTimeSpent: `${startTime} - ${endTime}`,
+                duration: duration,
+                progress: formData.get('progress') || 'N/A'
+            };
+
+            if (editingIndex !== null) {
+                tasks[editingIndex] = newTask;
+                editingIndex = null;
+                taskFormSubmitBtn.textContent = 'Add Task'; // Reset button text
+                taskFormCancelBtn.classList.add('hidden');
+            } else {
+                tasks.push(newTask);
+            }
+
+            renderTasks();
+            taskForm.reset();
+        });
+
+        taskListDiv.addEventListener('click', (e) => {
+            const target = e.target;
+            const index = parseInt(target.getAttribute('data-index'));
+
+            if (target.classList.contains('delete-btn')) {
+                tasks.splice(index, 1);
+                renderTasks();
+            } else if (target.classList.contains('edit-btn')) {
+                const taskToEdit = tasks[index];
+                document.getElementById('workAssignedBy').value = taskToEdit.workAssignedBy;
+                document.getElementById('natureOfWork').value = taskToEdit.natureOfWork;
+                document.getElementById('descriptionOfWork').value = taskToEdit.descriptionOfWork;
+                document.getElementById('startTime').value = taskToEdit.durationAndTimeSpent.split(' - ')[0];
+                document.getElementById('endTime').value = taskToEdit.durationAndTimeSpent.split(' - ')[1];
+                document.getElementById('progress').value = taskToEdit.progress;
+                
+                editingIndex = index;
+                taskFormSubmitBtn.textContent = 'Update Task';
+                taskFormCancelBtn.classList.remove('hidden');
+                taskForm.scrollIntoView({ behavior: 'smooth' });
+            } else if (target.classList.contains('up-btn') && index > 0) {
+                [tasks[index], tasks[index - 1]] = [tasks[index - 1], tasks[index]];
+                renderTasks();
+            } else if (target.classList.contains('down-btn') && index < tasks.length - 1) {
+                [tasks[index], tasks[index + 1]] = [tasks[index + 1], tasks[index]];
+                renderTasks();
+            }
+        });
+
+        document.getElementById('generateReportBtn').addEventListener('click', generateReport);
+
+        document.getElementById('saveReportBtn').addEventListener('click', async () => {
+            generateReport(); // Ensure the latest data is generated
+            const reportContent = reportTextarea.value;
+            if (!reportContent) {
+                showMessage("Please generate a report before saving.");
+                return;
+            }
+
+            if (!db || !userId || !userProfile) {
+                showMessage("Cloud saving requires a valid profile and database connection.");
+                return;
+            }
+
+            try {
+                const reportData = {
+                    content: reportContent,
+                    staffName: userProfile.name,
+                    userId: userId,
+                    departmentId: userProfile.departmentId,
+                    date: document.getElementById('date').value,
+                    createdAt: Timestamp.now()
+                };
+                await addDoc(collection(db, REPORTS_COLLECTION), reportData);
+                showMessage("Report saved to cloud successfully and is available for HOD viewing!");
+            } catch (error) {
+                console.error("Error saving report:", error);
+                showMessage('Failed to save report to cloud. Please try again.');
+            }
+        });
+
+        document.getElementById('exportReportBtn').addEventListener('click', () => {
+            const reportContent = reportTextarea.value;
+            if (!reportContent) {
+                showMessage("Please generate a report first.");
+                return;
+            }
+            const blob = new Blob([reportContent], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Work_Report_${new Date().toISOString().split('T')[0]}.txt`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        });
+
+        reportListDiv.addEventListener('click', async (e) => {
+            const target = e.target;
+            const reportId = target.getAttribute('data-id');
+
+            if (target.classList.contains('view-btn')) {
+                // FIX: Retrieve content directly from the local 'reports' array
+                const reportToView = reports.find(r => r.id === reportId); 
+                if (reportToView) {
+                    reportTextarea.value = reportToView.content;
+                    showMessage(`Viewing report from ${reportToView.date}`);
+                } else {
+                    showMessage("Could not find report content.");
+                }
+
+            } else if (target.classList.contains('delete-btn')) {
+                // NOTE: confirm is used here but a custom modal is better practice
+                if (confirm('Are you sure you want to delete this report?')) { 
+                    try {
+                        await deleteDoc(doc(db, REPORTS_COLLECTION, reportId));
+                        // The onSnapshot listener handles refreshing the reports array and list
+                        showMessage("Report deleted successfully.");
+                    } catch (error) {
+                        console.error('Error deleting report:', error);
+                        showMessage("Failed to delete report.");
+                    }
+                }
+            }
+        });
+        
+        filterHodReportsBtn.addEventListener('click', () => {
+            const fromDate = document.getElementById('hodFromDate').value;
+            const toDate = document.getElementById('hodToDate').value;
+
+            if (!fromDate || !toDate) {
+                showMessage("Please select both From and To dates for filtering.");
+                return;
+            }
+            loadHODReports(hodFilterSelect.value, { fromDate, toDate });
+        });
+        
+        // --- HOD LOGIN HANDLER ---
+        if (hodLoginForm) {
+            hodLoginForm.addEventListener('submit', (e) => {
+                e.preventDefault();
+                hodLoginMessage.textContent = '';
+                
+                const username = hodUsernameInput.value.trim();
+                const password = hodPasswordInput.value.trim();
+
+                if (username === HOD_ADMIN_USERNAME && password === HOD_ADMIN_PASSWORD) {
+                    isHODLoggedIn = true;
+                    closeHODLoginModal();
+                    
+                    // Create a temporary HOD profile for view access, using the selected department
+                    const selectedDeptId = hodFilterSelect.value || 'math';
+                    const selectedDept = DEPARTMENTS.find(d => d.id === selectedDeptId) || DEPARTMENTS[0];
+
+                    userProfile = {
+                        name: 'HOD Admin Viewer',
+                        departmentId: selectedDept.id, 
+                        departmentName: selectedDept.name,
+                        hodName: 'Admin System', 
+                        isHOD: true, // Elevate privileges for this session
+                    };
+                    
+                    // Re-setup dashboard components with the new profile
+                    setupDashboard(true);
+                    
+                    // Now show the HOD dashboard
+                    showView('hodDashboard'); 
+                    showMessage("HOD Admin access granted. You are viewing department reports.");
+
+                } else {
+                    hodLoginMessage.textContent = "Invalid HOD username or password.";
+                    hodLoginMessage.classList.add('text-red-600');
+                }
+            });
+        }
+
+
+        // --- INITIALIZATION ---
+        window.onload = () => {
+            const today = new Date();
+            document.getElementById('date').value = today.toISOString().split('T')[0];
+            const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            document.getElementById('day').value = days[today.getDay()];
+            mainContainer.classList.remove('hidden');
+            
+            // Populate department selector for profile setup
+            populateSelects(DEPARTMENTS, departmentSelect, 'name', 'id');
+            
+            // Setup View Switcher Listeners
+            if (staffViewBtn) {
+                staffViewBtn.addEventListener('click', () => showView('staffDashboard'));
+            }
+            if (hodViewBtn) {
+                hodViewBtn.addEventListener('click', () => {
+                    // Check if the user is already authenticated as HOD via profile OR via shared login
+                    if ((userProfile && userProfile.isHOD) || isHODLoggedIn) {
+                        showView('hodDashboard');
+                    } else {
+                        // If not, force the shared HOD login modal
+                        showHODLoginModal();
+                    }
+                });
+            }
+            
+            initializeFirebase();
+        };
+
+    </script>
+    <style>
+        .custom-scrollbar::-webkit-scrollbar { width: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #e5e7eb; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background-color: #9ca3af; border-radius: 10px; border: 2px solid #e5e7eb; }
+        
+        /* Mobile optimization: make buttons slightly larger */
+        .px-6.py-3 { padding: 0.8rem 1.5rem; }
+        
+        /* Hide default number input arrows on task reorder buttons */
+        .up-btn, .down-btn {
+            font-size: 1.2rem;
+            line-height: 1;
+        }
+        
+        /* Message Box styling */
+        .fixed {
+            z-index: 100;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 flex items-center justify-center min-h-screen p-4 font-sans">
+
+    <!-- Message Box (Custom Alert) -->
+    <div id="messageBox" class="fixed inset-0 bg-gray-600 bg-opacity-50 flex items-center justify-center z-50 hidden">
+        <div class="bg-white rounded-lg p-6 max-w-sm mx-auto shadow-xl text-center">
+            <p id="messageContent" class="text-lg font-medium mb-4"></p>
+            <button id="messageCloseBtn" class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors">OK</button>
+        </div>
+    </div>
+    
+    <!-- HOD Login Modal -->
+    <div id="hodLoginModal" class="fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-50 hidden">
+        <div class="bg-white rounded-xl p-8 max-w-md w-full shadow-2xl">
+            <h2 class="text-2xl font-bold text-gray-800 mb-4 text-center">HOD Access Required</h2>
+            <p class="text-sm text-gray-500 mb-6 text-center">Enter the shared HOD Admin credentials to view all departmental reports.</p>
+            <form id="hodLoginForm" class="space-y-4">
+                <div>
+                    <label for="hodUsername" class="block text-sm font-medium text-gray-700">Username</label>
+                    <input type="text" id="hodUsername" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                </div>
+                <div>
+                    <label for="hodPassword" class="block text-sm font-medium text-gray-700">Password</label>
+                    <input type="password" id="hodPassword" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-2 border">
+                </div>
+                <p id="hodLoginMessage" class="text-sm text-red-600 text-center"></p>
+                <div class="flex justify-between space-x-4 pt-2">
+                    <button type="button" id="hodLoginCloseBtn" class="flex-1 px-4 py-2 bg-gray-300 text-gray-700 font-medium rounded-lg hover:bg-gray-400 transition-colors">Cancel</button>
+                    <button type="submit" class="flex-1 px-4 py-2 bg-pink-600 text-white font-medium rounded-lg hover:bg-pink-700 transition-colors shadow-md">Log In</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    <!-- End HOD Login Modal -->
+
+
+    <div id="mainContainer" class="bg-white rounded-3xl shadow-xl max-w-4xl w-full p-8 hidden border border-gray-200">
+        
+        <!-- --- Navigation and Header --- -->
+        <header class="mb-6 pb-4 border-b border-gray-200">
+            <div class="flex justify-between items-center flex-wrap gap-2">
+                <h1 id="dashboardTitle" class="text-3xl font-extrabold text-gray-800">Loading...</h1>
+                <!-- LOGOUT BUTTON -->
+                <button id="logoutBtn" class="px-3 py-1 bg-red-500 text-white text-sm font-medium rounded-lg hover:bg-red-600 transition-colors shadow-md hidden">
+                    Logout
+                </button>
+            </div>
+            <p class="text-xs text-gray-500 mt-1">Staff ID: <span id="staffIdDisplay" class="font-mono text-gray-700"></span></p>
+
+            <!-- View Switcher (Acts as Home/Navigation) -->
+            <div id="viewSwitcher" class="mt-4 flex justify-start space-x-4 hidden">
+                <button id="staffViewBtn" class="px-4 py-2 bg-indigo-500 text-white rounded-lg hover:bg-indigo-600 transition-colors shadow-md text-sm">My Reports</button>
+                <button id="hodViewBtn" class="px-4 py-2 bg-pink-500 text-white rounded-lg hover:bg-pink-600 transition-colors shadow-md text-sm">HOD Dashboard</button>
+            </div>
+        </header>
+        <!-- ----------------------------- -->
+
+        <!-- 1. Profile Setup View (Mandatory Login/Register) -->
+        <div id="profileSetup" class="hidden">
+            <div class="bg-yellow-100 border-l-4 border-yellow-500 text-yellow-700 p-4 mb-6 rounded-md" role="alert">
+                <p class="font-bold">Welcome!</p>
+                <p>Please set up your profile to enable personalized reports and cloud features.</p>
+            </div>
+            <form id="profileForm" class="space-y-4">
+                <div>
+                    <label for="profileName" class="block text-sm font-medium text-gray-700">Your Full Name</label>
+                    <input type="text" id="profileName" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                </div>
+                <div>
+                    <label for="departmentSelect" class="block text-sm font-medium text-gray-700">Your Department</label>
+                    <select id="departmentSelect" required class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                        <!-- Options filled by JS -->
+                    </select>
+                </div>
+                <button type="submit" class="w-full px-6 py-3 bg-indigo-600 text-white font-medium rounded-lg hover:bg-indigo-700 transition-colors shadow-md">Save Profile & Continue</button>
+            </form>
+        </div>
+
+        <!-- 2. Staff Dashboard (Main App) -->
+        <div id="staffDashboard" class="hidden">
+            <!-- Main Report Inputs -->
+            <div class="grid md:grid-cols-3 gap-6 mb-6 border-b pb-6 border-gray-200">
+                <div>
+                    <label for="staffName" class="block text-sm font-medium text-gray-700">Name of Staff</label>
+                    <input type="text" id="staffName" class="mt-1 block w-full rounded-md border-gray-300 bg-gray-100 shadow-sm p-2 border" readonly title="Auto-filled from your profile.">
+                </div>
+                <div>
+                    <label for="date" class="block text-sm font-medium text-gray-700">Date</label>
+                    <input type="date" id="date" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                </div>
+                <div>
+                    <label for="day" class="block text-sm font-medium text-gray-700">Day</label>
+                    <input type="text" id="day" class="mt-1 block w-full rounded-md border-gray-300 bg-gray-100 shadow-sm p-2 border" readonly>
+                </div>
+                <div class="col-span-1 md:col-span-3 grid md:grid-cols-2 gap-4">
+                    <div>
+                        <label for="checkInTime" class="block text-sm font-medium text-gray-700">Check-in Time (Auto-filled on load)</label>
+                        <input type="time" id="checkInTime" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                    </div>
+                    <div>
+                        <label for="checkOutTime" class="block text-sm font-medium text-gray-700">Check-out Time (Auto-filled on generate)</label>
+                        <input type="time" id="checkOutTime" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Task Entry Section -->
+            <h2 class="2xl font-bold text-gray-800 mb-4">Add/Edit Task</h2>
+            <form id="taskForm" class="grid md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6 bg-gray-50 p-6 rounded-2xl shadow-inner border border-gray-100">
+                <div class="col-span-2">
+                    <label for="workAssignedBy" class="block text-sm font-medium text-gray-700">Work assigned by</label>
+                    <select id="workAssignedBy" name="workAssignedBy" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                        <!-- Options filled by JS based on HOD -->
+                    </select>
+                </div>
+                <div class="col-span-2">
+                    <label for="natureOfWork" class="block text-sm font-medium text-gray-700">Nature of work</label>
+                    <select id="natureOfWork" name="natureOfWork" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                        <!-- Options filled by JS -->
+                    </select>
+                </div>
+                <div class="col-span-2 md:col-span-2 lg:col-span-4">
+                    <label for="descriptionOfWork" class="block text-sm font-medium text-gray-700">Description of work</label>
+                    <textarea id="descriptionOfWork" name="descriptionOfWork" rows="2" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border"></textarea>
+                </div>
+                <div class="col-span-1">
+                    <label for="startTime" class="block text-sm font-medium text-gray-700">Start Time</label>
+                    <input type="time" id="startTime" name="startTime" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border" required>
+                </div>
+                <div class="col-span-1">
+                    <label for="endTime" class="block text-sm font-medium text-gray-700">End Time</label>
+                    <input type="time" id="endTime" name="endTime" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border" required>
+                </div>
+                <div class="col-span-2 md:col-span-2 lg:col-span-2">
+                    <label for="progress" class="block text-sm font-medium text-gray-700">Progress</label>
+                    <select id="progress" name="progress" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 p-2 border">
+                        <!-- Options filled by JS -->
+                    </select>
+                </div>
+                <div class="col-span-2 md:col-span-2 lg:col-span-4 flex justify-end gap-4">
+                    <button type="button" id="taskFormCancelBtn" class="w-full md:w-auto px-6 py-2 bg-gray-400 text-white font-medium rounded-lg hover:bg-gray-500 transition-colors shadow-md hidden">Cancel</button>
+                    <button type="submit" id="taskFormSubmitBtn" class="w-full md:w-auto px-6 py-2 bg-indigo-600 text-white font-medium rounded-lg hover:bg-indigo-700 transition-colors shadow-md">Add Task</button>
+                </div>
+            </form>
+
+            <!-- Task List -->
+            <h2 class="2xl font-bold text-gray-800 mb-4">Current Tasks (<span id="totalDuration">0 hours 0 min</span>)</h2>
+            <div id="taskList" class="space-y-4">
+                <p class="text-center text-gray-500 py-4">No tasks added yet.</p>
+            </div>
+
+            <!-- Report Actions -->
+            <div class="mt-8 flex flex-col md:flex-row gap-4">
+                <button id="generateReportBtn" class="flex-1 px-6 py-3 bg-green-600 text-white font-medium rounded-lg hover:bg-green-700 transition-colors shadow-md">Generate Report</button>
+                <button id="saveReportBtn" class="flex-1 px-6 py-3 bg-blue-600 text-white font-medium rounded-lg hover:bg-blue-700 transition-colors shadow-md">Save to Cloud</button>
+                <button id="exportReportBtn" class="flex-1 px-6 py-3 bg-purple-600 text-white font-medium rounded-lg hover:bg-purple-700 transition-colors shadow-md">Export as .txt</button>
+            </div>
+
+            <!-- Report Output & Saved Reports -->
+            <div class="mt-8">
+                <h2 class="2xl font-bold text-gray-800 mb-4">Report Preview</h2>
+                <textarea id="reportTextarea" rows="15" class="w-full rounded-md border-gray-300 shadow-sm p-4 bg-gray-100 text-gray-800 font-mono custom-scrollbar border" readonly placeholder="Your generated report will appear here."></textarea>
+            </div>
+
+            <div class="mt-8 pt-6 border-t border-gray-200">
+                <h2 class="2xl font-bold text-gray-800 mb-4">My Saved Reports</h2>
+                <div id="reportList" class="space-y-3 mt-6">
+                    <p class="text-gray-500">Loading saved reports...</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- 3. HOD Dashboard View -->
+        <div id="hodDashboard" class="hidden">
+            <h2 class="2xl font-bold text-gray-800 mb-4">Departmental Work Reports</h2>
+            <div class="bg-pink-100 border-l-4 border-pink-500 text-pink-700 p-4 mb-6 rounded-md" role="alert">
+                <p class="font-bold">HOD Access</p>
+                <p>Viewing reports for staff in the <span class="font-semibold" id="hodNameDisplay"></span> department.</p>
+            </div>
+
+            <div class="space-y-4 pt-4 border-t border-gray-200">
+                <div>
+                    <label for="hodFilterSelect" class="block text-sm font-medium text-gray-700">Filter by Department</label>
+                    <select id="hodFilterSelect" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-pink-500 focus:ring-pink-500 p-2 border">
+                        <!-- Departments filled by JS -->
+                    </select>
+                </div>
+                <div class="grid sm:grid-cols-2 gap-4">
+                    <div>
+                        <label for="hodFromDate" class="block text-sm font-medium text-gray-700">From Date</label>
+                        <input type="date" id="hodFromDate" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-pink-500 focus:ring-pink-500 p-2 border">
+                    </div>
+                    <div>
+                        <label for="hodToDate" class="block text-sm font-medium text-gray-700">To Date</label>
+                        <input type="date" id="hodToDate" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-pink-500 focus:ring-pink-500 p-2 border">
+                    </div>
+                </div>
+                <button id="filterHodReportsBtn" class="w-full px-6 py-3 bg-pink-600 text-white font-medium rounded-lg hover:bg-pink-700 transition-colors shadow-md">Filter Reports</button>
+            </div>
+
+            <div id="hodReportList" class="space-y-3 mt-6">
+                <h3 class="xl font-bold mb-4">Filtered Department Reports</h3>
+                <p class="text-gray-500">Select a department and date range, then click filter to view reports.</p>
+            </div>
+        </div>
+
+    </div>
+
+</body>
+</html>
